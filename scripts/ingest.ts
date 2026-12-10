@@ -50,7 +50,7 @@ async function main() {
     const todo = all.filter((c) => !done.has(c.chunk.id));
     console.log(`Local store: ${recs.length} already embedded, ${todo.length} to go.`);
 
-    const B = 50;
+    const B = 100;
     for (let i = 0; i < todo.length; i += B) {
       const slice = todo.slice(i, i + B);
       const vecs = await embedDocuments(slice.map((c) => c.embedText));
