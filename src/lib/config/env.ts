@@ -20,7 +20,7 @@ const schema = z.object({
   // small download, reliable. Set to bge-base-en-v1.5 for higher quality.
   LOCAL_EMBED_MODEL: z.string().default("Xenova/bge-small-en-v1.5"),
   VOYAGE_API_KEY: z.string().optional(),
-  GEMINI_EMBED_MODEL: z.string().default("text-embedding-004"),
+  GEMINI_EMBED_MODEL: z.string().default("gemini-embedding-001"),
 
   // Vector store: "local" (zero-infra file store, default) or "qdrant" (production)
   VECTOR_STORE: z.enum(["local", "qdrant"]).default("local"),
