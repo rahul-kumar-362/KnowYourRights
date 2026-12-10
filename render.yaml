@@ -1,0 +1,48 @@
+services:
+  - type: web
+    name: knowyourrights
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install --include=dev && npx prisma generate && DATABASE_URL=file:./dev.db npx prisma db push --skip-generate && EMBED_PROVIDER=local VECTOR_STORE=local npm run ingest && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LLM_PROVIDER
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: EMBED_PROVIDER
+        sync: false
+      - key: LOCAL_EMBED_MODEL
+        sync: false
+      - key: VOYAGE_API_KEY
+        sync: false
+      - key: GEMINI_EMBED_MODEL
+        sync: false
+      - key: VECTOR_STORE
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: QDRANT_COLLECTION
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false
+      - key: NEXT_PUBLIC_CLERK_SIGN_IN_URL
+        sync: false
+      - key: NEXT_PUBLIC_CLERK_SIGN_UP_URL
+        sync: false
