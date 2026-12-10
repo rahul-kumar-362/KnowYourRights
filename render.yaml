@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     region: singapore
-    buildCommand: npm install --include=dev && npx prisma generate && DATABASE_URL=file:./dev.db npx prisma db push --skip-generate && EMBED_PROVIDER=local VECTOR_STORE=local npm run ingest && npm run build
+    buildCommand: npm install --include=dev && npx prisma generate && DATABASE_URL=file:./dev.db npx prisma db push --skip-generate && VECTOR_STORE=local npm run ingest && npm run build
     startCommand: npm start
     healthCheckPath: /health
     envVars:
