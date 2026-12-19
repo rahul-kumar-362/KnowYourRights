@@ -21,16 +21,29 @@ export async function runAnalysis(
   rawText: string,
   outputLanguage: string,
 ): Promise<AnalysisResult> {
+  const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
+  const t0 = Date.now();
+  logger.info("analyze.stage", { stage: "start", rssMB: rssMB() });
+
   // 1. Extract structured incident.
   const analysis = await analyzeIncident(rawText, outputLanguage);
+  logger.info("analyze.stage", { stage: "incident_analyzed", ms: Date.now() - t0, rssMB: rssMB() });
 
   // 2. Retrieve grounding sources for each legal issue.
   const queries =
     analysis.retrievalQueries.length > 0 ? analysis.retrievalQueries : [rawText];
   const retrieval = await retrieveMany(queries);
+  logger.info("analyze.stage", {
+    stage: "retrieved",
+    queries: queries.length,
+    chunks: retrieval.chunks.length,
+    ms: Date.now() - t0,
+    rssMB: rssMB(),
+  });
 
   // 3. Generate the grounded report.
   const report = await adviseReport(analysis, retrieval.chunks, outputLanguage);
+  logger.info("analyze.stage", { stage: "advised", ms: Date.now() - t0, rssMB: rssMB() });
 
   // 4. Verify every cited statute: grounded in sources AND relevant to the facts.
   const verification = await verifyReport(
@@ -38,6 +51,7 @@ export async function runAnalysis(
     retrieval.chunks,
     report.incidentSummary,
   );
+  logger.info("analyze.stage", { stage: "verified", ms: Date.now() - t0, rssMB: rssMB() });
 
   // 5. Enforce grounding + relevance: keep only statutes that are both
   //    verifier-confirmed (exist in sources) and relevant to the incident.

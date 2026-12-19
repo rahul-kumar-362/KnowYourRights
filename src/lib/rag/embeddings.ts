@@ -16,23 +16,44 @@ const BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passage
 // transformers.js feature-extraction pipeline (lazy singleton, reloads on model change).
 let extractor: ((text: string, opts: object) => Promise<{ data: Float32Array }>) | null = null;
 let loadedModel = "";
+let loadingPromise: Promise<(text: string, opts: object) => Promise<{ data: Float32Array }>> | null = null;
+let inferQueue: Promise<unknown> = Promise.resolve();
+
+async function getExtractor(model: string) {
+  if (extractor && loadedModel === model) return extractor;
+  if (!loadingPromise || loadedModel !== model) {
+    loadedModel = model;
+    loadingPromise = import("@huggingface/transformers")
+      .then(({ pipeline }) => pipeline("feature-extraction", model))
+      .then((p) => {
+        extractor = p as never;
+        return extractor;
+      })
+      .finally(() => {
+        loadingPromise = null;
+      });
+  }
+  return loadingPromise;
+}
 
 async function localEmbed(texts: string[], isQuery = false): Promise<number[][]> {
   const model = env().LOCAL_EMBED_MODEL;
-  if (!extractor || loadedModel !== model) {
-    const { pipeline } = await import("@huggingface/transformers");
-    extractor = (await pipeline("feature-extraction", model)) as never;
-    loadedModel = model;
-  }
-  const cls = /bge|gte/i.test(model);
-  const pooling = cls ? "cls" : "mean";
-  const prefix = isQuery && cls ? BGE_QUERY_PREFIX : "";
-  const out: number[][] = [];
-  for (const t of texts) {
-    const r = await extractor!(prefix + t, { pooling, normalize: true });
-    out.push(Array.from(r.data));
-  }
-  return out;
+  const run = async () => {
+    const ext = await getExtractor(model);
+    const cls = /bge|gte/i.test(model);
+    const pooling = cls ? "cls" : "mean";
+    const prefix = isQuery && cls ? BGE_QUERY_PREFIX : "";
+    const out: number[][] = [];
+    for (const t of texts) {
+      const r = await ext(prefix + t, { pooling, normalize: true });
+      out.push(Array.from(r.data));
+    }
+    return out;
+  };
+  // Serialize ONNX inference so concurrent retrieveMany() calls don't spike RAM.
+  const next = inferQueue.then(run, run);
+  inferQueue = next.catch(() => {});
+  return next;
 }
 
 type InputType = "query" | "document";

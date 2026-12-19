@@ -72,9 +72,19 @@ export function Analyzer() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, language }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Something went wrong.");
-      setResult(data as AnalysisResult);
+      const raw = await res.text();
+      let data: Record<string, unknown> = {};
+      if (raw) {
+        try {
+          data = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          throw new Error(`Invalid server response (HTTP ${res.status}). Please try again.`);
+        }
+      } else {
+        throw new Error(`Server returned an empty response (HTTP ${res.status}). Please try again.`);
+      }
+      if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Something went wrong.");
+      setResult(data as unknown as AnalysisResult);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
     } finally {
