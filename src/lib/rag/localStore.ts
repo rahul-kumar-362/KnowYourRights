@@ -15,7 +15,36 @@ export interface Rec {
   payload: LawChunkPayload;
 }
 
-let cache: Rec[] | null = null;
+let cache: OptimizedIndex | null = null;
+
+interface OptimizedIndex {
+  n: number;
+  d: number;
+  mat: Float32Array;
+  ids: string[];
+  payloads: LawChunkPayload[];
+}
+
+function buildOptimizedIndex(recs: Rec[]): OptimizedIndex {
+  const n = recs.length;
+  const d = n > 0 ? recs[0].vector.length : 0;
+  const mat = new Float32Array(n * d);
+  const ids = new Array<string>(n);
+  const payloads = new Array<LawChunkPayload>(n);
+
+  for (let i = 0; i < n; i++) {
+    const v = recs[i].vector;
+    let norm = 0;
+    for (let j = 0; j < d; j++) norm += v[j] * v[j];
+    const inv = norm > 0 ? 1 / Math.sqrt(norm) : 0;
+    const off = i * d;
+    for (let j = 0; j < d; j++) mat[off + j] = v[j] * inv;
+    ids[i] = recs[i].id;
+    payloads[i] = recs[i].payload;
+  }
+
+  return { n, d, mat, ids, payloads };
+}
 
 /** Load the current index (empty if none) — used by resumable ingestion. */
 export function loadIndexRaw(): Rec[] {
@@ -27,7 +56,7 @@ export function loadIndexRaw(): Rec[] {
 export function saveIndexRaw(recs: Rec[]): void {
   mkdirSync(join(process.cwd(), "data", "index"), { recursive: true });
   writeFileSync(FILE, JSON.stringify(recs), "utf8");
-  cache = recs;
+  cache = null;
 }
 
 export async function ensureLocalStore(): Promise<void> {
@@ -38,26 +67,29 @@ export async function upsertLocal(chunks: LawChunk[], vectors: number[][]): Prom
   const recs: Rec[] = chunks.map((c, i) => ({ id: c.id, vector: vectors[i], payload: c.payload }));
   mkdirSync(join(process.cwd(), "data", "index"), { recursive: true });
   writeFileSync(FILE, JSON.stringify(recs), "utf8");
-  cache = recs;
+  cache = buildOptimizedIndex(recs);
 }
 
-function load(): Rec[] {
+function load(): OptimizedIndex {
   if (cache) return cache;
   if (!existsSync(FILE)) {
     throw new Error("Local vector index not found. Run `npm run ingest` first.");
   }
-  cache = JSON.parse(readFileSync(FILE, "utf8")) as Rec[];
+  let recs: Rec[] | null = JSON.parse(readFileSync(FILE, "utf8")) as Rec[];
+  cache = buildOptimizedIndex(recs);
+  // Release parsed JS number[] vector arrays so only the compact Float32Array stays in RAM.
+  recs = null;
   return cache;
 }
 
-function cosine(a: number[], b: number[]): number {
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
-  }
-  return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
+function normalizeQuery(qv: number[]): Float32Array {
+  const d = qv.length;
+  const out = new Float32Array(d);
+  let norm = 0;
+  for (let j = 0; j < d; j++) norm += qv[j] * qv[j];
+  const inv = norm > 0 ? 1 / Math.sqrt(norm) : 0;
+  for (let j = 0; j < d; j++) out[j] = qv[j] * inv;
+  return out;
 }
 
 export async function searchLocal(
@@ -65,22 +97,78 @@ export async function searchLocal(
   rawQuery: string,
   k: number,
 ): Promise<RetrievedChunk[]> {
-  const recs = load();
+  const { n, d, mat, ids, payloads } = load();
+  if (n === 0 || k <= 0) return [];
 
-  const dense: RetrievedChunk[] = recs
-    .map((r) => ({ ...r.payload, id: r.id, score: cosine(queryVector, r.vector), matchType: "dense" as const }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, k);
+  const qNorm = normalizeQuery(queryVector);
+  const topCap = Math.min(k, n);
+  const heapIdx = new Int32Array(topCap);
+  const heapScore = new Float32Array(topCap);
+  let heapSize = 0;
+
+  // O(N * D) dot product over pre-normalized Float32Array + O(N log K) min-heap Top-K.
+  for (let i = 0; i < n; i++) {
+    const off = i * d;
+    let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    let j = 0;
+    for (; j + 3 < d; j += 4) {
+      s0 += qNorm[j] * mat[off + j];
+      s1 += qNorm[j + 1] * mat[off + j + 1];
+      s2 += qNorm[j + 2] * mat[off + j + 2];
+      s3 += qNorm[j + 3] * mat[off + j + 3];
+    }
+    let dot = s0 + s1 + s2 + s3;
+    for (; j < d; j++) dot += qNorm[j] * mat[off + j];
+
+    if (heapSize < topCap) {
+      let cur = heapSize++;
+      heapIdx[cur] = i;
+      heapScore[cur] = dot;
+      while (cur > 0) {
+        const p = (cur - 1) >> 1;
+        if (heapScore[p] <= heapScore[cur]) break;
+        const ti = heapIdx[p], ts = heapScore[p];
+        heapIdx[p] = heapIdx[cur]; heapScore[p] = heapScore[cur];
+        heapIdx[cur] = ti; heapScore[cur] = ts;
+        cur = p;
+      }
+    } else if (dot > heapScore[0]) {
+      heapIdx[0] = i;
+      heapScore[0] = dot;
+      let cur = 0;
+      while (true) {
+        const l = cur * 2 + 1;
+        if (l >= topCap) break;
+        const r = l + 1;
+        const smallest = r < topCap && heapScore[r] < heapScore[l] ? r : l;
+        if (heapScore[cur] <= heapScore[smallest]) break;
+        const ti = heapIdx[cur], ts = heapScore[cur];
+        heapIdx[cur] = heapIdx[smallest]; heapScore[cur] = heapScore[smallest];
+        heapIdx[smallest] = ti; heapScore[smallest] = ts;
+        cur = smallest;
+      }
+    }
+  }
+
+  const dense: RetrievedChunk[] = new Array(heapSize);
+  for (let i = 0; i < heapSize; i++) {
+    const idx = heapIdx[i];
+    dense[i] = { ...payloads[idx], id: ids[idx], score: heapScore[i], matchType: "dense" };
+  }
+  dense.sort((a, b) => b.score - a.score);
 
   // Keyword leg: exact section-number tokens parsed from the query.
   const numbers = Array.from(
     rawQuery.matchAll(/\b(?:section|sec|article|art)\.?\s*([0-9]+[A-Za-z]?)\b/gi),
   ).map((m) => m[1].toLowerCase());
-  const keyword: RetrievedChunk[] = numbers.length
-    ? recs
-        .filter((r) => numbers.includes(r.payload.sectionNumber.toLowerCase()))
-        .map((r) => ({ ...r.payload, id: r.id, score: 0.95, matchType: "keyword" as const }))
-    : [];
+  const keyword: RetrievedChunk[] = [];
+  if (numbers.length) {
+    for (let i = 0; i < n; i++) {
+      if (numbers.includes(payloads[i].sectionNumber.toLowerCase())) {
+        keyword.push({ ...payloads[i], id: ids[i], score: 0.95, matchType: "keyword" });
+      }
+    }
+  }
 
   const merged = new Map<string, RetrievedChunk>();
   for (const h of dense) merged.set(h.id, h);
